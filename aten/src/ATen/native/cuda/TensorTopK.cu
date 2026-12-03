@@ -820,8 +820,18 @@ int get_items_per_thread(uint64_t num_slices, uint64_t slice_size) {
   constexpr int REGS_PER_BLOCK = REGS_PER_THREAD * BLOCK_THREADS;
   cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
   int mpc = prop->multiProcessorCount;
+  // regsPerMultiprocessor / maxBlocksPerMultiProcessor 是 6.0+ 才有的字段，5.7 的
+  // hipDeviceProp_t 里没有，编译期直接报 no member。回退值只用于 occupancy 估算：
+  // gfx9 每 CU 的 VGPR 文件是 256KB（65536 个 32 位寄存器），每 CU 的 block 上限用
+  // 最大驻留线程数折算。ROCM_COMPAT_HAS_PROP_REGS 由兼容层 umbrella.h 强制注入；
+  // 宏不存在时（官方 6.x/7.x 构建）按字段存在处理，行为与上游一致。
+#if defined(ROCM_COMPAT_HAS_PROP_REGS) && !ROCM_COMPAT_HAS_PROP_REGS
+  int regs_per_mp = 65536;
+  int max_blocks_per_mp = prop->maxThreadsPerMultiProcessor / BLOCK_THREADS;
+#else
   int regs_per_mp = prop->regsPerMultiprocessor;
   int max_blocks_per_mp = prop->maxBlocksPerMultiProcessor;
+#endif
   int blocks_per_mp = std::min(regs_per_mp / REGS_PER_BLOCK, max_blocks_per_mp);
   int64_t items_per_thread = at::ceil_div((int64_t)(slice_size * num_slices), (int64_t)(mpc * blocks_per_mp * BLOCK_THREADS));
   items_per_thread = std::max(MIN_ITEMS_PER_THREAD, std::min((int)items_per_thread, MAX_ITEMS_PER_THREAD)); // clamp to (4, 64)
