@@ -276,7 +276,15 @@ bool CUDAHooks::compiledWithCuDNN() const {
 }
 
 bool CUDAHooks::compiledWithMIOpen() const {
+  // 上游写死 return AT_ROCM_ENABLED()，忽略了 USE_MIOPEN 编译开关：任何 ROCm
+  // 构建（哪怕 USE_MIOPEN=OFF）都会被 Conv/BN 的后端选择当成"有 MIOpen"，
+  // 从而路由到 at::miopen_convolution / at::miopen_batch_norm。与 CuDNN 的
+  // AT_CUDNN_ENABLED() 对齐，这里也按编译开关回答。
+#ifdef USE_MIOPEN
   return AT_ROCM_ENABLED();
+#else
+  return false;
+#endif
 }
 
 bool CUDAHooks::supportsDilatedConvolutionWithCuDNN() const {
