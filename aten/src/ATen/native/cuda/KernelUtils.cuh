@@ -124,16 +124,14 @@ __device__ __forceinline__ void fastSpecializedAtomicAdd(
   __half* target_addr = reinterpret_cast<__half*>(tensor + index);
   bool low_byte = (reinterpret_cast<std::uintptr_t>(target_addr) % sizeof(__half2) == 0);
 
+  // HIP 5.7 的 __half2 是 union{unsigned short x, y}，x/y 无法直接赋 __half；
+  // 双参构造 CUDA 和 HIP 都支持，故用构造而不是逐字段赋值。
   if (low_byte && index < (numel - 1)) {
-    __half2 value2;
-    value2.x = static_cast<__half>(value);
-    value2.y = __int2half_rz(0);
+    __half2 value2(static_cast<__half>(value), __int2half_rz(0));
     ATOMICADD(reinterpret_cast<__half2*>(target_addr), value2);
 
   } else if (!low_byte && index > 0) {
-    __half2 value2;
-    value2.x = __int2half_rz(0);
-    value2.y = static_cast<__half>(value);
+    __half2 value2(__int2half_rz(0), static_cast<__half>(value));
     ATOMICADD(reinterpret_cast<__half2*>(target_addr - 1), value2);
 
   } else {
