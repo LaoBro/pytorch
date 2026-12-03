@@ -942,6 +942,16 @@ if(USE_ROCM)
   set(CUDA_LINK_LIBRARIES_KEYWORD PRIVATE)
   list(APPEND Caffe2_HIP_SRCS ${GENERATED_CXX_TORCH_CUDA})
   hip_add_library(torch_hip ${Caffe2_HIP_SRCS})
+  # ROCm 5.7 的 hipDataType 枚举有效范围只有 [0,31]，2.10 里 fp8/fp4 的占位值
+  # 28/29/33/500 越界（ATen/hip/tunable/GemmHipblaslt.h）。这些值本就只是
+  # "dummy value to satisfy linker"，故把越界枚举转换从错误降级为警告。
+  target_compile_options(torch_hip PRIVATE -Wno-enum-constexpr-conversion)
+  # ROCm 低版本兼容层（可按需关闭：configure 时不传 ROCM_COMPAT_DIR 即可）
+  # 头路径 + /FI umbrella.h + 链接期桩都由兼容层自己挂，不在 PyTorch 里散落细节
+  if(ROCM_COMPAT_DIR)
+    include(${ROCM_COMPAT_DIR}/cmake/rocm-compat.cmake)
+    rocm_compat_attach(torch_hip)
+  endif()
   if(USE_FLASH_ATTENTION)
     target_link_libraries(torch_hip PRIVATE __caffe2_aotriton)
   endif()
@@ -1564,6 +1574,11 @@ endif()
 target_include_directories(torch_cpu INTERFACE $<INSTALL_INTERFACE:include>)
 target_include_directories(torch_cpu PRIVATE ${Caffe2_CPU_INCLUDE})
 target_include_directories(torch_cpu SYSTEM PRIVATE "${Caffe2_DEPENDENCY_INCLUDE}")
+if(USE_ROCM)
+  # nativert 的 AOTInductor delegate 在 USE_ROCM 下会经 hipify 拉到
+  # c10/hip/HIPStream.h -> <hip/hip_runtime_api.h>，host TU 也需要 ROCm 头路径。
+  target_include_directories(torch_cpu PRIVATE ${ROCM_INCLUDE_DIRS})
+endif()
 
 target_compile_definitions(torch_cpu PRIVATE CAFFE2_BUILD_MAIN_LIB)
 if(USE_CUDA)

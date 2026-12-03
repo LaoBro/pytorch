@@ -318,6 +318,14 @@ endif()
 
 add_library(torch_python SHARED ${TORCH_PYTHON_SRCS})
 torch_compile_options(torch_python)  # see cmake/public/utils.cmake
+# torch_python 里有一部分 .cpp（csrc/cuda/*、Module.cpp 等）会经 ATen/hip/HIPContextLight.h
+# 间接包含 <hipblaslt/hipblaslt.h>，但它的 include 列表里根本没有 ROCm 头目录。
+# 5.7 不带 hipblaslt，所以把兼容层的桩头文件挂上来（与 torch_hip 的接法一致）。
+if(USE_ROCM AND ROCM_COMPAT_DIR)
+  # 头路径 + /FI umbrella.h + 链接期桩（ocml 主机垫片、PyInit__C）全在兼容层里
+  include(${ROCM_COMPAT_DIR}/cmake/rocm-compat.cmake)
+  rocm_compat_attach(torch_python)
+endif()
 if(APPLE)
   target_compile_options(torch_python PRIVATE
       $<$<COMPILE_LANGUAGE:CXX>: -fvisibility=default>)

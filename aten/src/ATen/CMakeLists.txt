@@ -649,11 +649,15 @@ if(USE_ROCM)
     ${native_hip_linalg_cpp}
     ${cuda_generated_sources}
     ${ATen_HIP_SRCS}
-    ${native_miopen_cpp}
     ${native_cudnn_hip_cpp}
-    ${miopen_cpp}
     ${all_hip_cpp}
   )
+  # MIOpen 在 HIP SDK for Windows 上不存在（AI Libraries 一直 Not Available），
+  # 但这里的源列表把 native/miopen 和 ATen/miopen 无条件加了进来，
+  # 关掉 USE_MIOPEN 也照样去编，然后死在 'miopen/miopen.h' file not found 上。
+  if(USE_MIOPEN)
+    list(APPEND all_hip_cpp ${native_miopen_cpp} ${miopen_cpp})
+  endif()
 endif()
 
 if(USE_XPU)

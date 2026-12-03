@@ -90,7 +90,11 @@ if(HIP_FOUND)
     if(NOT DASH_POS EQUAL -1)
       string(SUBSTRING "${HIP_VERSION}" 0 ${DASH_POS} HIP_VERSION_CLEAN)
       set(HIP_VERSION "${HIP_VERSION_CLEAN}")
-  endif()
+    else()
+      # 5.7 这类版本号不带 "-<commit>" 后缀，此时 HIP_VERSION_CLEAN 从未被赋值，
+      # 会导致 generate_torch_version.py 收到空的 --hip-version，最终 torch.version.hip 为 None
+      set(HIP_VERSION_CLEAN "${HIP_VERSION}")
+    endif()
   message("HIP version: ${HIP_VERSION}")
 endif()
 
@@ -149,8 +153,11 @@ endif()
   string(STRIP ${TEMP2} ROCM_VERSION_DEV_PATCH)
 
   # Create ROCM_VERSION_DEV_INT which is later used as a preprocessor macros
+  # 注意：这里不能把 patch 段算进去。hip_version.h 的 HIP_VERSION_PATCH 是构建号
+  # （本机 5.7 的值为 32000），按 10000/100/1 加权会算出 8.2.7 这种假版本，把
+  # 所有 "#if ROCM_VERSION >= 60xxx" 的新版本分支全部打开。
   set(ROCM_VERSION_DEV "${ROCM_VERSION_DEV_MAJOR}.${ROCM_VERSION_DEV_MINOR}.${ROCM_VERSION_DEV_PATCH}")
-  math(EXPR ROCM_VERSION_DEV_INT "(${ROCM_VERSION_DEV_MAJOR}*10000) + (${ROCM_VERSION_DEV_MINOR}*100) + ${ROCM_VERSION_DEV_PATCH}")
+  math(EXPR ROCM_VERSION_DEV_INT "(${ROCM_VERSION_DEV_MAJOR}*10000) + (${ROCM_VERSION_DEV_MINOR}*100)")
 
   message("\n***** ROCm version from ${ROCM_HEADER_NAME} ****\n")
   message("ROCM_VERSION_DEV: ${ROCM_VERSION_DEV}")
@@ -167,12 +174,14 @@ endif()
   # Find ROCM components using Config mode
   # These components will be searced for recursively in ${ROCM_PATH}
   message("\n***** Library versions from cmake find_package *****\n")
-  find_package_and_print_version(amd_comgr REQUIRED)
+  # probe: Windows HIP SDK 5.7 只有 amd_comgr.lib，没有 cmake config
+  find_package(amd_comgr CONFIG QUIET)
   find_package_and_print_version(rocrand REQUIRED)
   find_package_and_print_version(hiprand REQUIRED)
   find_package_and_print_version(rocblas REQUIRED)
   find_package_and_print_version(hipblas REQUIRED)
-  find_package_and_print_version(miopen REQUIRED)
+  # probe: Windows HIP SDK 不提供 MIOpen
+  find_package(miopen QUIET)
   find_package_and_print_version(hipfft REQUIRED)
   find_package_and_print_version(hipsparse REQUIRED)
   find_package_and_print_version(rocprim REQUIRED)
@@ -189,7 +198,8 @@ endif()
   else()
     find_package_and_print_version(hiprtc REQUIRED)
   endif()
-  find_package_and_print_version(hipblaslt REQUIRED)
+  # probe: Windows 无 hipblaslt
+  find_package(hipblaslt QUIET)
 
   if(UNIX)
     find_package_and_print_version(rccl)
@@ -207,7 +217,7 @@ endif()
 
     set(PROJECT_RANDOM_BINARY_DIR "${PROJECT_BINARY_DIR}")
 
-    if(ROCM_VERSION_DEV VERSION_GREATER_EQUAL "5.7.0")
+    if(hipblaslt_FOUND AND ROCM_VERSION_DEV VERSION_GREATER_EQUAL "5.7.0")
       # check whether hipblaslt provides HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F
       set(file "${PROJECT_BINARY_DIR}/hipblaslt_test_outer_vec.cc")
       file(WRITE ${file} ""
