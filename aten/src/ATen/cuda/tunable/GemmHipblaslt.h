@@ -89,6 +89,15 @@ constexpr hipDataType HipDataTypeFor<c10::Float8_e5m2>() {
 #endif
 }
 
+// clang 16+ 把「constexpr 里把越界整数转成枚举」从警告升级成硬错误
+// （-Wenum-constexpr-conversion）。下面两处占位值（500、33）在 ROCm 5.7 的 hipDataType
+// （有效范围 0..31）里天然越界，但它们只是喂给 linker 的 dummy，运行期不会走到这两个
+// 类型分支。用 diagnostic push 复刻 clang 17 的行为，语义不变。
+#if defined(__clang__) && __clang_major__ >= 16
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wenum-constexpr-conversion"
+#endif
+
 // This type is not intended for matrix types but rather a scale factor.
 // Return a dummy value to satisfy linker.
 template <>
@@ -104,6 +113,10 @@ constexpr hipDataType HipDataTypeFor<c10::Float4_e2m1fn_x2>() {
   return static_cast<hipDataType>(33);
 #endif
 }
+
+#if defined(__clang__) && __clang_major__ >= 16
+#pragma clang diagnostic pop
+#endif
 
 template <typename T>
 constexpr hipblasComputeType_t HipBlasComputeTypeFor() {
