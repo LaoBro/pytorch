@@ -100,6 +100,24 @@ __device__ inline __half2 preview_unsafeAtomicAdd(
 
 HIDDEN_NAMESPACE_BEGIN(torch, headeronly)
 
+// ROCm 5.7 的 __half2 里 x/y 是 unsigned short
+// （hip/amd_detail/amd_hip_fp16.h:352 struct __half2 { union { struct { unsigned short x; unsigned short y; }; ... } }），
+// 6.x 才改成 __half。torch 2.15 这里直接写 value2.x = __half，在 5.7 上类型不兼容
+// （见 fastSpecializedAtomicAdd）。两者都是 16 位，按位写回去即可。
+#if defined(USE_ROCM) && ROCM_VERSION < 60000
+__device__ __forceinline__ unsigned short rocm_compat_half_bits(__half v) {
+  union {
+    __half h;
+    unsigned short u;
+  } cvt;
+  cvt.h = v;
+  return cvt.u;
+}
+#  define ROCM_COMPAT_HALF2_SET(field, val) (field) = rocm_compat_half_bits(val)
+#else
+#  define ROCM_COMPAT_HALF2_SET(field, val) (field) = (val)
+#endif
+
 // fastSpecializedAtomicAdd (and fastAtomicAdd) are an optimization
 // that speed up half-precision atomics.  The situation with half
 // precision atomics is that we have a slow __half atomic, and
@@ -133,14 +151,14 @@ __device__ __forceinline__ void fastSpecializedAtomicAdd(
 
   if (low_byte && index < (numel - 1)) {
     __half2 value2;
-    value2.x = static_cast<__half>(value);
-    value2.y = __int2half_rz(0);
+    ROCM_COMPAT_HALF2_SET(value2.x, static_cast<__half>(value));
+    ROCM_COMPAT_HALF2_SET(value2.y, __int2half_rz(0));
     ATOMICADD(reinterpret_cast<__half2*>(target_addr), value2);
 
   } else if (!low_byte && index > 0) {
     __half2 value2;
-    value2.x = __int2half_rz(0);
-    value2.y = static_cast<__half>(value);
+    ROCM_COMPAT_HALF2_SET(value2.x, __int2half_rz(0));
+    ROCM_COMPAT_HALF2_SET(value2.y, static_cast<__half>(value));
     ATOMICADD(reinterpret_cast<__half2*>(target_addr - 1), value2);
 
   } else {
@@ -173,22 +191,22 @@ __device__ __forceinline__ void fastSpecializedAtomicAdd(
 #else
   // Accounts for the chance tensor falls on an odd 16 bit alignment (ie, not 32
   // bit aligned)
-  __nv_bfloat16* target_addr = reinterpret_cast<__nv_bfloat16*>(tensor + index);
+  __hip_bfloat16* target_addr = reinterpret_cast<__hip_bfloat16*>(tensor + index);
   bool low_byte =
-      (reinterpret_cast<std::uintptr_t>(target_addr) % sizeof(__nv_bfloat162) ==
+      (reinterpret_cast<std::uintptr_t>(target_addr) % sizeof(__hip_bfloat162) ==
        0);
 
   if (low_byte && index < (numel - 1)) {
-    __nv_bfloat162 value2;
-    value2.x = *reinterpret_cast<__nv_bfloat16*>(&value);
+    __hip_bfloat162 value2;
+    value2.x = *reinterpret_cast<__hip_bfloat16*>(&value);
     value2.y = NATIVE_ZERO_BF16;
-    ATOMICADD(reinterpret_cast<__nv_bfloat162*>(target_addr), value2);
+    ATOMICADD(reinterpret_cast<__hip_bfloat162*>(target_addr), value2);
 
   } else if (!low_byte && index > 0) {
-    __nv_bfloat162 value2;
+    __hip_bfloat162 value2;
     value2.x = NATIVE_ZERO_BF16;
-    value2.y = *reinterpret_cast<__nv_bfloat16*>(&value);
-    ATOMICADD(reinterpret_cast<__nv_bfloat162*>(target_addr - 1), value2);
+    value2.y = *reinterpret_cast<__hip_bfloat16*>(&value);
+    ATOMICADD(reinterpret_cast<__hip_bfloat162*>(target_addr - 1), value2);
 
   } else {
 #ifdef USE_ROCM
@@ -197,8 +215,8 @@ __device__ __forceinline__ void fastSpecializedAtomicAdd(
         static_cast<at::BFloat16>(value));
 #else
     atomicAdd(
-        reinterpret_cast<__nv_bfloat16*>(tensor) + index,
-        *reinterpret_cast<__nv_bfloat16*>(&value));
+        reinterpret_cast<__hip_bfloat16*>(tensor) + index,
+        *reinterpret_cast<__hip_bfloat16*>(&value));
 #endif
   }
 #endif
