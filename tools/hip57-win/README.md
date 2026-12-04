@@ -61,7 +61,34 @@ python tools\hip57-win\numcheck.py     rem 末行 NUMCHECK_OK
 | `ARCH` | `gfx906` | `PYTORCH_ROCM_ARCH` / `CMAKE_HIP_ARCHITECTURES` |
 | `TORCH_BIN` / `TORCH_SRC` / `HIP_EXTRA_DLL_DIRS` | 见脚本 | 跑冒烟时的 DLL 目录与源码树 |
 
-## 四个最容易踩的坑
+## 打成可 `pip install` 的 wheel（slim）
+
+```bat
+python tools\hip57-win\make-wheel.py --torch-root <源码树> --out-dir dist
+pip install dist\torch-2.15.0+gitxxxxxxx-cp311-cp311-win_amd64.whl
+```
+
+slim 的意思：**不带 ROCm 运行时**（`amdhip64.dll` 与 SDK 的 hip\*/roc\* 库留给用户自己的
+HIP SDK / 驱动），只带 `torch/lib` 里那 6 个 DLL（`c10`、`c10_hip`、`torch_cpu`、
+`torch_hip`、`shm`、`caffe2_nvrtc`，约 780 MB → 压成 203 MB），外加 `torch`、`torchgen`、
+`functorch` 三个包与 `torch/include`（可选）。`torch_python.dll` 以
+`torch/_C.cp311-win_amd64.pyd` 的形式进去，**不能**再往 `torch/lib` 里放一份，否则
+`Key already registered with the same priority: PyInterpreterHooks`。
+
+`torch/lib` 里没有运行时，所以 wheel 自带一个探针 `torch_hip57_runtime.py`（由同名 `.pth`
+在解释器启动时 import）。它只做"缺什么补什么"：默认搜索顺序里缺 `amdhip64.dll` 就注册
+`HIP_RUNTIME_DIR`，缺 `hipblas.dll` 就注册 `%HIP_PATH%\bin` / `%HIP_PATH_57%\bin`，两样都在
+就一行不动；补不齐也不猜、**不扫 DriverStore**（那里的 10.0.3584.0 会在第一次分配显存时崩），
+让 torch 原样报错，再由 `sys.excepthook` 补一句人话。
+
+```bat
+python -m torch_hip57_runtime --check
+```
+
+打印硬需求命中的具体文件、版本、PATH 命中项与实际加载路径；`import torch` 报
+`WinError 126 ... c10_hip.dll` 时先跑它。`TORCH_HIP57_NO_HOOK=1` 可关掉提示。
+
+
 
 1. **`m.lib`**：`torch_cpu` 的链接行里有个裸 `-lm.lib`（来源未定位）。`build.cmd` 会调
    `make-stub-m.py` 在构建目录放一个 8 字节空归档顶住，不贡献符号。
@@ -76,5 +103,6 @@ python tools\hip57-win\numcheck.py     rem 末行 NUMCHECK_OK
 ## 已知限制
 
 - 没有真 MIOpen：conv 走 ATen 回退（兼容层的 175 个 MIOpen 桩只负责让链接过），数值对、性能不是最优。
-- 只验证了 gfx906 前向；反向、AMP、分布式（`USE_DISTRIBUTED=OFF`）没进这一轮。
+- 只验证了 gfx906、PyTorch 3.11 wheel；AMP、分布式（`USE_DISTRIBUTED=OFF`）、torch.compile 没进这一轮。
+- 反向只做了抽样（matmul 梯度与 CPU 逐位一致、conv2d `dx` 1.9e-06 / `dw` 0），不是全算子回归。
 - `ROCM_VERSION` 仍是错值（靠兼容层把 `ROCM_VERSION` 改写回 50700 兜底）。
