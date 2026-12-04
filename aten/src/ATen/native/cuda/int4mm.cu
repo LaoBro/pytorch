@@ -272,9 +272,19 @@ inline __device__ bf16x2x4 convert_i4x8_to_bf16x2x4(uint32_t source) {
   }
 
   // This is the BF16 {-136, -136} represented as an integer.
-#if defined(USE_ROCM)
+  // __hip_bfloat16_raw 是 6.2 才加进 hip_bf16.h 的类型，5.7 里没有，直接写会报
+  // "no type named '__hip_bfloat16_raw'"。这里按版本分流：新版仍走原写法；旧版用
+  // 位拷贝构造同样的打包常量（0xC308C308 / 0x3F803F80 与上面的 CUDA 分支一一对应）。
+  // 双保险：ROCM_VERSION 可能被上游算错（LoadHIP 把 patch 段当版本号，5.7 算成 82700），
+  // 所以同时要求 HIP_VERSION_MAJOR >= 6，避免误判。
+#if defined(USE_ROCM) && ROCM_VERSION >= 60200 && HIP_VERSION_MAJOR >= 6
   auto BF16_BIAS = __bfloat162bfloat162(__hip_bfloat16(__hip_bfloat16_raw{0xC308}));
   auto BF16_ONE = __bfloat162bfloat162(__hip_bfloat16(__hip_bfloat16_raw{0x3F80}));
+#elif defined(USE_ROCM)
+  uint32_t bf16_bias_bits = 0xC308C308u;
+  uint32_t bf16_one_bits = 0x3F803F80u;
+  __hip_bfloat162 BF16_BIAS = __builtin_bit_cast(__hip_bfloat162, bf16_bias_bits);
+  __hip_bfloat162 BF16_ONE = __builtin_bit_cast(__hip_bfloat162, bf16_one_bits);
 #else
   static constexpr uint32_t BF16_BIAS = 0xC308C308;
   static constexpr uint32_t BF16_ONE = 0x3F803F80;
