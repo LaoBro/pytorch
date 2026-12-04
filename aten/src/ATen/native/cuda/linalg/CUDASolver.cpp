@@ -3,6 +3,11 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/macros/Export.h>
 
+// ROCm 5.7 的 hipsolver 用自己的枚举（hipsolverOperation_t / hipsolverFillMode_t），
+// 6.x 起才改成直接收 hipblas 枚举。本文件按 6.x 写（hipblas 枚举），在 5.7 上会报
+// "no known conversion"，兼容层里补了同名重载做数值转型，这里显式拉进来。
+#include <rocm-compat/r507/solver.h>
+
 
 namespace at::cuda::solver {
 
