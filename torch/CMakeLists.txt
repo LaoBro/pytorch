@@ -20,7 +20,7 @@ if(NOT TORCH_INSTALL_LIB_DIR)
   set(TORCH_INSTALL_LIB_DIR lib)
 endif()
 
-if(MSVC)
+if(MSVC OR WIN32)
     set(LIBSHM_SUBDIR libshm_windows)
 else()
     set(LIBSHM_SUBDIR libshm)
@@ -108,19 +108,27 @@ set(TORCH_PYTHON_COMPILE_OPTIONS)
 
 set(TORCH_PYTHON_LINK_OPTIONS)
 
-if(MSVC)
-    list(APPEND TORCH_PYTHON_LINK_OPTIONS "/NODEFAULTLIB:LIBCMT.LIB")
-    # Python headers use #pragma comment(lib, "pythonXX") which makes MSVC search
-    # for the library by bare name.  Add the directory so the linker can find it.
-    foreach(_pylib IN LISTS Python_LIBRARIES)
-      if(_pylib MATCHES "python[0-9].*\\.lib$")
-        get_filename_component(_pylib_dir "${_pylib}" DIRECTORY)
-        list(APPEND TORCH_PYTHON_LINK_OPTIONS "/LIBPATH:${_pylib_dir}")
-        break()
-      endif()
-    endforeach()
-    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${Python_LIBRARIES} onnx_library)
-    if(NOT CMAKE_BUILD_TYPE MATCHES "Release")
+if(MSVC OR WIN32)
+    # rocm-compat: /NODEFAULTLIB 和 /LIBPATH 是给 cl.exe 直传的裸斜杠参数；我们用
+    # clang++（GNU 前端）时它会把它们当输入文件，报 "no such file or directory"。
+    # 所以只对 MSVC 加；Python 库本身是以绝对路径传进链接行的，不需要 /LIBPATH。
+    if(MSVC)
+      list(APPEND TORCH_PYTHON_LINK_OPTIONS "/NODEFAULTLIB:LIBCMT.LIB")
+      # Python headers use #pragma comment(lib, "pythonXX") which makes MSVC search
+      # for the library by bare name.  Add the directory so the linker can find it.
+      foreach(_pylib IN LISTS Python_LIBRARIES)
+        if(_pylib MATCHES "python[0-9].*\\.lib$")
+          get_filename_component(_pylib_dir "${_pylib}" DIRECTORY)
+          list(APPEND TORCH_PYTHON_LINK_OPTIONS "/LIBPATH:${_pylib_dir}")
+          break()
+        endif()
+      endforeach()
+    endif()
+    # rocm-compat: onnx_library 这个 interface 只把 onnx 带进来，onnx_proto 的符号
+    # （TensorShapeProto/OpSchemaRegistry/shape_inference 等）没跟着来，torch_python 会
+    # 报一堆 undefined symbol。这里显式补上 onnx_proto。
+    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${Python_LIBRARIES} onnx_library onnx_proto)
+    if(MSVC AND NOT CMAKE_BUILD_TYPE MATCHES "Release")
       list(APPEND TORCH_PYTHON_LINK_OPTIONS "/DEBUG:FULL")
     endif()
 elseif(APPLE)
@@ -305,6 +313,21 @@ endif()
 
 
 add_library(torch_python SHARED ${TORCH_PYTHON_SRCS})
+# ROCm 低版本兼容层：torch_python 会 include 到 ATen 的 hip 头
+# （ATen/hip/HIPContextLight.h → hipblaslt/hipblaslt.h），Windows HIP SDK 5.7 不带 hipblaslt，
+# 只能靠兼容层的桩头。这里只加头路径，不预包含、不挂桩（它不做设备编译）。
+if(ROCM_COMPAT_DIR)
+  include(${ROCM_COMPAT_DIR}/cmake/rocm-compat.cmake)
+  rocm_compat_includes(torch_python)
+  # 还要 umbrella 里那段 ROCM_VERSION 改写：否则 LoadHIP 算错的 82700 会打开
+  # ROCm 7 分支（c10/hip/HIPEvent.h 用 hipEventRecordExternal 等 5.7 没有的 API）。
+  rocm_compat_preinclude_cxx(torch_python)
+  # 链接期桩：pystub.c 补 PyInit__C（torch 的 CMake 从不编译 torch/csrc/stub.c，
+  # 导出的 503 个符号里没有模块入口，import torch 会报
+  # "dynamic module does not define module export function (PyInit__C)"）；
+  # ocml_host_shim.cpp 补 __ocml_* 主机侧实现（Windows 没有 libdevice）。
+  rocm_compat_attach_stubs(torch_python)
+endif()
 torch_compile_options(torch_python)  # see cmake/public/utils.cmake
 torch_optimize_layout_if_enabled(
   torch_python
