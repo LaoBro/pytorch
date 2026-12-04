@@ -1,0 +1,80 @@
+# tools/hip57-win —— 在 Windows 上编这个分支（ROCm 5.7 / gfx906）
+
+这套脚本是**实测跑通**的那一套（Windows 10 19045 + MI50 32 GB，`torch 2.15.0+gitb4835f2`，
+HIP 5.7.23472）。它们只做一件事：把"clang 19 编译 + 5.7 的头/库/device lib + 兼容层"这套
+组合喂给 CMake，然后把产物装成能 `import` 的包。
+
+不这么混搭不行：2.15 弃用了 `FindHIP.cmake` + hipcc，改走 CMake 原生 HIP 语言，并且
+`cmake/public/LoadHIP.cmake` 会用 `$ENV{HIP_CLANG_PATH}` 覆盖 `-DCMAKE_HIP_COMPILER`；
+而 5.7 的头会把 `hipGetDeviceProperties` 等别名到 `*R0600` 版本，5.7 的 `amdhip64.dll` 里
+一个都没有。所以编译器必须是 6.x 自带的 clang（19），头/库/运行时必须是 5.7。
+
+## 前置
+
+| 件 | 说明 |
+| --- | --- |
+| ROCm 5.7 | 头、导入库、`amdhip64.dll`、`amdgcn/bitcode`。只读用，别往里面写 |
+| ROCm 6.1 的 clang | `clang.exe` / `clang++.exe`（19.0.0git），只当编译器用 |
+| VS 2022 BuildTools | 只要 CRT、`rc.exe`、Windows SDK。脚本用 `vswhere` 自己找 `vcvarsall` |
+| CMake ≥ 3.27 | 3.27 才稳定支持原生 HIP 语言 |
+| Ninja | 脚本按 `where ninja` 找绝对路径 |
+| Python 3.11 | 编 `torch_python.dll`、跑冒烟 |
+| [hip-compat-layer](https://github.com/LaoBro/hip-compat-layer) | `-DROCM_COMPAT_DIR` 指过去；影子包、MIOpen 桩、5.7 垫片都在那里 |
+
+## 编译四步
+
+```bat
+rem 1) hipify（整树跑一次，产出 aten/src/ATen/hip/**；torch/csrc/** 是就地改写）
+python tools\amd_build\build_amd.py
+
+rem 2) configure（默认 BUILD_DIR=<仓库>\..\build-hip57）
+tools\hip57-win\configure.cmd
+
+rem 3) 编（顺序有依赖，但 ninja 自己会拉；也可以只编最后一行）
+tools\hip57-win\build.cmd torch_cpu.dll
+tools\hip57-win\build.cmd torch_hip.dll
+tools\hip57-win\build.cmd torch_python.dll
+tools\hip57-win\build.cmd caffe2_nvrtc
+
+rem 4) 装成能 import 的包：torch 的 CMake 从不编 torch/csrc/stub.c，所以要靠兼容层的
+rem    pystub.c 提供 PyInit__C；这里只是把 dll 换成 python 认的 pyd 名
+copy /y ..\build-hip57\bin\torch_python.dll torch\_C.cp311-win_amd64.pyd
+```
+
+然后：
+
+```bat
+set TORCH_BIN=..\build-hip57\bin
+python tools\hip57-win\smoke.py        rem 末行 SMOKE_PASS
+python tools\hip57-win\numcheck.py     rem 末行 NUMCHECK_OK
+```
+
+## 环境变量（都可选）
+
+| 变量 | 默认 | 用途 |
+| --- | --- | --- |
+| `HIP_PATH` | `C:\Program Files\AMD\ROCm\5.7` | 头/库/运行时 |
+| `CLANG_BIN` | `C:\Program Files\AMD\ROCm\6.1\bin` | 编译器 |
+| `ROCM_COMPAT_DIR` | `<仓库>\..\hip-compat-layer` | 兼容层检出位置 |
+| `BUILD_DIR` | `<仓库>\..\build-hip57` | 构建树 |
+| `DEVICE_LIB` | `%HIP_PATH%\amdgcn\bitcode` | `HIP_DEVICE_LIB_PATH`，也可用兼容层 `tools/make-devicelib.ps1` 单独拷一份 |
+| `ARCH` | `gfx906` | `PYTORCH_ROCM_ARCH` / `CMAKE_HIP_ARCHITECTURES` |
+| `TORCH_BIN` / `TORCH_SRC` / `HIP_EXTRA_DLL_DIRS` | 见脚本 | 跑冒烟时的 DLL 目录与源码树 |
+
+## 四个最容易踩的坑
+
+1. **`m.lib`**：`torch_cpu` 的链接行里有个裸 `-lm.lib`（来源未定位）。`build.cmd` 会调
+   `make-stub-m.py` 在构建目录放一个 8 字节空归档顶住，不贡献符号。
+2. **`caffe2_nvrtc.dll`**：漏编它，`import torch` 会在 `_cuda_init()` 里抛
+   `UnicodeDecodeError: ... 0xd5`——真身是 `LoadLibrary` 失败的 WinError 126（中文系统消息
+   被按 UTF-8 交给 Python），不是编码问题，别去改 locale。
+3. **`torch_python.dll` 改名**：不改成 `_C.cp311-win_amd64.pyd` 会报
+   `dynamic module does not define module export function (PyInit__C)`。
+4. **`TORCH_HIP_VERSION` 而不是 `ROCM_VERSION`**：`LoadHIP.cmake` 把 5.7 的 patch 段 32000
+   当版本号，算出 `ROCM_VERSION=82700`，所有 `ROCM_VERSION` 判断都不可信。
+
+## 已知限制
+
+- 没有真 MIOpen：conv 走 ATen 回退（兼容层的 175 个 MIOpen 桩只负责让链接过），数值对、性能不是最优。
+- 只验证了 gfx906 前向；反向、AMP、分布式（`USE_DISTRIBUTED=OFF`）没进这一轮。
+- `ROCM_VERSION` 仍是错值（靠兼容层把 `ROCM_VERSION` 改写回 50700 兜底）。
