@@ -5,7 +5,9 @@
 #include <torch/csrc/Exceptions.h>
 #include <torch/csrc/utils/object_ptr.h>
 
-#ifndef WIN32
+// rocm-compat: clang++（GNU 前端）在 Windows 上只定义 _WIN32，不定义 WIN32，
+// 原来只判 WIN32 会让 Windows 也去 include <pthread.h>。
+#if !defined(WIN32) && !defined(_WIN32)
 #include <pthread.h>
 #endif
 
@@ -74,7 +76,7 @@ void set_device_in_bad_fork(at::DeviceType device_type, bool value) {
 
 // Should be called before the first device runtime call.
 void register_fork_handler_for_device_init(at::DeviceType device_type) {
-#ifndef WIN32
+#if !defined(WIN32) && !defined(_WIN32)
   at_fork_registered[static_cast<int>(device_type)] = true;
   c10::call_once(at_fork_register_once, []() {
     pthread_atfork(nullptr, nullptr, []() {
