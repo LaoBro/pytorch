@@ -1029,6 +1029,17 @@ endif()
 if(USE_ROCM)
   list(APPEND Caffe2_HIP_SRCS ${GENERATED_CXX_TORCH_CUDA})
   add_library(torch_hip ${Caffe2_HIP_SRCS})
+  # ROCm 低版本兼容层（可按需关闭：configure 时不传 ROCM_COMPAT_DIR 即可）
+  # 头路径 + 预包含 umbrella.h + 链接期桩都由兼容层自己挂，不在 PyTorch 里散落细节
+  if(ROCM_COMPAT_DIR)
+    include(${ROCM_COMPAT_DIR}/cmake/rocm-compat.cmake)
+    rocm_compat_attach(torch_hip)
+    # c10/hip 也要接：ROCm 6+/7+ 的 API 分支（hipMemLocationTypeHost、hipStreamWaitEvent
+    # 两参调用等）都靠 umbrella 里的版本改写和两参重载挡掉，不接就编不过。
+    if(TARGET c10_hip)
+      rocm_compat_attach(c10_hip)
+    endif()
+  endif()
   # Use CXX linker (clang-cl) which handles MSVC-style link flags natively.
   # HIP device code is compiled with -fno-gpu-rdc so no device link step needed.
   set_target_properties(torch_hip PROPERTIES LINKER_LANGUAGE CXX)
