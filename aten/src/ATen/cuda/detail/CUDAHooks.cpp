@@ -269,7 +269,16 @@ bool CUDAHooks::compiledWithCuDNN() const {
 }
 
 bool CUDAHooks::compiledWithMIOpen() const {
+  // rocm-compat: 上游这里写死 return AT_ROCM_ENABLED()，结果是任何 ROCm 构建（哪怕
+  // USE_MIOPEN=OFF、即使本机根本没有 MIOpen 运行库）都会被 Conv/BN 的后端选择当成
+  // “有 MIOpen”，从而路由到 at::miopen_convolution / at::miopen_batch_norm。
+  // 在 Windows HIP SDK 上那是必挂的（SDK 不带 MIOpen；本仓库用兼容层的桩顶上链接）。
+  // 改为按编译开关判断，让 conv 走 im2col+hipBLAS、BN 走 Native 回退。
+#ifdef USE_MIOPEN
   return AT_ROCM_ENABLED();
+#else
+  return false;
+#endif
 }
 
 bool CUDAHooks::supportsDilatedConvolutionWithCuDNN() const {
