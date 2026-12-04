@@ -1176,9 +1176,17 @@ static void registerCudaDeviceProperties(PyObject* module) {
             return mem_clk;
           })
       .def_readonly("memory_bus_width", &cudaDeviceProp::memoryBusWidth)
+      // sharedMemPerMultiprocessor 是 6.1 才改名的字段；5.7 里叫
+      // maxSharedMemoryPerMultiProcessor（同一含义）。
+#if !defined(USE_ROCM) || TORCH_HIP_VERSION >= 601
       .def_readonly(
           "shared_memory_per_multiprocessor",
           &cudaDeviceProp::sharedMemPerMultiprocessor)
+#else
+      .def_readonly(
+          "shared_memory_per_multiprocessor",
+          &cudaDeviceProp::maxSharedMemoryPerMultiProcessor)
+#endif
 
 #ifndef USE_ROCM
       // NVIDIA-only properties
@@ -1187,8 +1195,13 @@ static void registerCudaDeviceProperties(PyObject* module) {
           &cudaDeviceProp::sharedMemPerBlockOptin)
 #endif
 
+      // regsPerMultiprocessor 是 6.1 才加进 hipDeviceProp_t 的字段，5.7 里没有。
+      // 门控用 TORCH_HIP_VERSION（构建系统给出，5.7 → 507），不用 ROCM_VERSION：
+      // 后者会被 LoadHIP.cmake 按构建号算错（5.7 算成 82700），不可作为版本判据。
+#if !defined(USE_ROCM) || TORCH_HIP_VERSION >= 601
       .def_readonly(
           "regs_per_multiprocessor", &cudaDeviceProp::regsPerMultiprocessor)
+#endif
       // HIP-only property; reuse name attribute for CUDA builds
       .def_readonly(
           "gcnArchName",
@@ -1198,7 +1211,10 @@ static void registerCudaDeviceProperties(PyObject* module) {
           &cudaDeviceProp::name
 #endif // USE_ROCM
           )
+      // uuid 同样是 6.1 才有的字段，5.7 的 hipDeviceProp_t 里没有
+#if !defined(USE_ROCM) || TORCH_HIP_VERSION >= 601
       .def_readonly("uuid", &cudaDeviceProp::uuid)
+#endif
       .def_readonly("pci_bus_id", &cudaDeviceProp::pciBusID)
       .def_readonly("pci_device_id", &cudaDeviceProp::pciDeviceID)
       .def_readonly("pci_domain_id", &cudaDeviceProp::pciDomainID)
@@ -1212,7 +1228,9 @@ static void registerCudaDeviceProperties(PyObject* module) {
 #endif // USE_ROCM
                << ", total_memory=" << prop.totalGlobalMem / (1024ull * 1024)
                << "MB, multi_processor_count=" << prop.multiProcessorCount
+#if !defined(USE_ROCM) || TORCH_HIP_VERSION >= 601
                << ", uuid=" << uuid_to_string(prop.uuid.bytes)
+#endif
                << ", pci_bus_id=" << prop.pciBusID
                << ", pci_device_id=" << prop.pciDeviceID
                << ", pci_domain_id=" << prop.pciDomainID
