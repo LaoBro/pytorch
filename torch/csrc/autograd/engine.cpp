@@ -54,7 +54,8 @@ static void forked_autograd_child() {
 
 // Should be called before unsafe for forks (thread pool) calls
 static void track_bad_autograd_forks() {
-#if !defined(WIN32)
+// ROCM_COMPAT: clang++（GNU 前端）只定义 _WIN32，不定义 WIN32，原守卫失效
+#if !defined(_WIN32) && !defined(WIN32)
   static auto result [[maybe_unused]] =
       pthread_atfork(nullptr, nullptr, forked_autograd_child);
 #endif
