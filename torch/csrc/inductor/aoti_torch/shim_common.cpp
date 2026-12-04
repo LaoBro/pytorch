@@ -1,3 +1,8 @@
+// ROCM_COMPAT: clang++（GNU 前端）下 torch 顶层 CMakeLists 的 MSVC 分支不生效，
+// EXPORT_AOTI_FUNCTIONS 没有被定义，AOTI_TORCH_EXPORT 退化成 __declspec(dllimport)，
+// 在这里定义函数报 dllimport cannot be applied to non-inline function definition。
+// 这三个 TU 是 torch_cpu 里 AOTI C API 的实现，本来就该导出，显式打开。
+#define EXPORT_AOTI_FUNCTIONS 1
 #include <ATen/native/quantized/cpu/qlinear.h>
 #include <ATen/record_function.h>
 #include <c10/core/DispatchKey.h>

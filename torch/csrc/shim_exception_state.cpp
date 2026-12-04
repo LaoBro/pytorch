@@ -1,3 +1,8 @@
+// ROCM_COMPAT: clang++（GNU 前端）下 torch 顶层 CMakeLists 的 MSVC 分支不生效，
+// EXPORT_AOTI_FUNCTIONS 没有被定义，AOTI_TORCH_EXPORT 退化成 __declspec(dllimport)，
+// 在这里定义函数报 dllimport cannot be applied to non-inline function definition。
+// 这三个 TU 是 torch_cpu 里 AOTI C API 的实现，本来就该导出，显式打开。
+#define EXPORT_AOTI_FUNCTIONS 1
 #include <torch/csrc/inductor/aoti_torch/c/macros.h>
 #include <torch/csrc/shim_exception_state.h>
 #include <string>
