@@ -7,6 +7,7 @@ rem    tools\hip57-win\configure.cmd                 rem 用默认路径
 rem    set CLANG_BIN=C:\Program Files\AMD\ROCm\6.1\bin
 rem    set HIP_PATH=C:\rocm57
 rem    set ROCM_COMPAT_DIR=D:\src\hip-compat-layer
+rem    set MIOPEN_PATH=D:\miopen-install          rem 可选：接真 MIOpen
 rem    tools\hip57-win\configure.cmd
 rem
 rem  依赖：vcvarsall（VS 2022 BuildTools 即可）、cmake>=3.27、ninja、
@@ -68,6 +69,22 @@ set "HIP_DEVICE_LIB_PATH=%DEVICE_LIB%"
 set "PYTHONUTF8=1"
 set "PATH=%HIP_PATH%\bin;%CLANG_BIN%;%PATH%"
 
+rem MIOpen（可选）：不设 MIOPEN_PATH 就用兼容层里的桩，conv 走 ATen 回退；
+rem 设成一个真 MIOpen 的安装前缀（lib\cmake\miopen\miopen-config.cmake 在那里），
+rem 就把 find_package(miopen) 指过去。注意 LoadHIP.cmake 读的是 **环境变量**
+rem MIOPEN_PATH，不是 -D 变量，所以这里直接当环境变量用。
+set "MIOPEN_ARG=-DUSE_MIOPEN=OFF"
+if defined MIOPEN_PATH (
+  if exist "%MIOPEN_PATH%\lib\cmake\miopen\miopen-config.cmake" (
+    set "MIOPEN_ARG=-DUSE_MIOPEN=ON -Dmiopen_DIR=%MIOPEN_PATH:\=/%/lib/cmake/miopen"
+    echo [info] MIOpen: %MIOPEN_PATH%
+  ) else (
+    echo [error] MIOPEN_PATH=%MIOPEN_PATH% 下没有 lib\cmake\miopen\miopen-config.cmake
+    echo         要么去掉 MIOPEN_PATH，要么指向装了 MIOpen 的前缀
+    exit /b 2
+  )
+)
+
 "%CMAKE%" -S "%ROOT%" -B "%BUILD_DIR%" -G Ninja ^
   -DCMAKE_MAKE_PROGRAM="%NINJA_FULL%" ^
   -DCMAKE_C_COMPILER="%CLANG_BIN:\=/%/clang.exe" ^
@@ -88,7 +105,7 @@ set "PATH=%HIP_PATH%\bin;%CLANG_BIN%;%PATH%"
   -DROCM_COMPAT_MIOPEN_OPS_STUB=OFF ^
   -DCMAKE_BUILD_TYPE=Release ^
   -DPython_EXECUTABLE="%PYTHON:\=/%" ^
-  -DUSE_ROCM=ON -DUSE_CUDA=OFF -DUSE_MIOPEN=OFF ^
+  -DUSE_ROCM=ON -DUSE_CUDA=OFF %MIOPEN_ARG% ^
   -DUSE_ROCM_CK_GEMM=OFF -DUSE_ROCM_CK_SDPA=OFF -DUSE_HIPSPARSELT=OFF -DUSE_MSLK=OFF ^
   -DUSE_NCCL=OFF -DUSE_DISTRIBUTED=OFF -DUSE_KINETO=OFF ^
   -DUSE_FBGEMM=OFF -DUSE_NNPACK=OFF -DUSE_QNNPACK=OFF -DUSE_PYTORCH_QNNPACK=OFF -DUSE_XNNPACK=OFF -DUSE_MIMALLOC=OFF ^

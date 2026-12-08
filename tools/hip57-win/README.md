@@ -20,6 +20,7 @@ HIP 5.7.23472）。它们只做一件事：把"clang 19 编译 + 5.7 的头/库/
 | Ninja | 脚本按 `where ninja` 找绝对路径 |
 | Python 3.11 | 编 `torch_python.dll`、跑冒烟 |
 | [hip-compat-layer](https://github.com/LaoBro/hip-compat-layer) | `-DROCM_COMPAT_DIR` 指过去；影子包、MIOpen 桩、5.7 垫片都在那里 |
+| MIOpen 2.20（可选） | 想开真 MIOpen 才需要；`set MIOPEN_PATH=<前缀>`，见下文「接真 MIOpen」 |
 
 ## 编译四步
 
@@ -100,9 +101,50 @@ python -m torch_hip57_runtime --check
 4. **`TORCH_HIP_VERSION` 而不是 `ROCM_VERSION`**：`LoadHIP.cmake` 把 5.7 的 patch 段 32000
    当版本号，算出 `ROCM_VERSION=82700`，所有 `ROCM_VERSION` 判断都不可信。
 
+## 接真 MIOpen（可选）
+
+默认**不接**：`configure.cmd` 不传 `MIOPEN_PATH` 时，链接由兼容层里那 175 个 MIOpen 桩
+兜住，`at::native::miopen_*` 不会被选中，conv/BN 走 ATen 回退——数值对，但没有 Winograd/
+FFT 那些 kernel，慢一倍多。
+
+接真的只要两步，不需要改任何源码开关（`-DCAFFE2_USE_MIOPEN` 在 `cmake/Dependencies.cmake`
+里对 `USE_ROCM` 是无条件加的，源码路径一直在，差别只是 `find_package(miopen)` 找到谁）：
+
+```bat
+rem 1) 有一个能在 Windows 上用的 MIOpen 2.20（ROCm 5.7.1）。
+rem    自编的做法见 https://github.com/LaoBro/MIOpen —— 那条分支把 9 个补丁、
+rem    构建脚本、上游 CTest 全带上了，release 里还有现成的二进制包。
+rem 2) 指过去再 reconfigure；LoadHIP.cmake 读的是**环境变量** MIOPEN_PATH
+set MIOPEN_PATH=D:\TheRock-probe\miopen-install
+tools\hip57-win\configure.cmd          rem 会打印 [info] MIOpen: ...
+tools\hip57-win\build.cmd torch_hip.dll
+```
+
+`configure.cmd` 会检查 `%MIOPEN_PATH%\lib\cmake\miopen\miopen-config.cmake` 是否存在，
+不存在直接 `exit /b 2`，不会带着一个静默回退编下去。
+
+**MIOpen 2.20 的一个必须的源码改动**：它的 C API 只有 32 位描述符
+（`miopenSetTensorDescriptorV2` 是 3.4 才加的），而 2.15 上游无条件调 V2，链接期就是
+`undefined symbol`。本分支 `aten/src/ATen/miopen/Descriptors.h` 里加了
+`miopenSetTensorDescriptor32()` 回退：逐维转 `int`，任何一维超过 `INT32_MAX` 直接
+`TORCH_CHECK` 报错，不静默截断。
+
+实测（MI50 32 GB，gfx906 60 CU，ResNet18 b32 224，torch 2.15.0）：
+
+| 场景 | ATen 回退 | 真 MIOpen | 倍数 |
+| --- | --- | --- | --- |
+| 训练 | 132.1 ms/iter（242.3 img/s） | **42.8 ms/iter（747 img/s）** | 3.09× |
+| 推理 | 50.0 ms | **10.3 ms** | 4.85× |
+| 训练 b64 128 | 177.2 ms | **29.4 ms** | — |
+
+想确认真的走了 MIOpen，三条独立证据任选：profiler 里出现 `aten::miopen_convolution`；
+`dumpbin /dependents torch_hip.dll` 里有 `MIOpen.dll`；设 `MIOPEN_ENABLE_LOGGING_CMD=1`
+后 MIOpen 自己会打 `[LogCmdConvolution]`。15 个卷积变体里除 `grouped+dilated` 全走 MIOpen；
+depthwise 和 conv3d 是唯二没有收益的形状，别指望。
+
 ## 已知限制
 
-- 没有真 MIOpen：conv 走 ATen 回退（兼容层的 175 个 MIOpen 桩只负责让链接过），数值对、性能不是最优。
+- 默认无 MIOpen（见上一节）；接上之后 conv 才快，其他算子不受影响。
 - 只验证了 gfx906、PyTorch 3.11 wheel；AMP、分布式（`USE_DISTRIBUTED=OFF`）、torch.compile 没进这一轮。
 - 反向只做了抽样（matmul 梯度与 CPU 逐位一致、conv2d `dx` 1.9e-06 / `dw` 0），不是全算子回归。
 - `ROCM_VERSION` 仍是错值（靠兼容层把 `ROCM_VERSION` 改写回 50700 兜底）。

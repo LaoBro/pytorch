@@ -1,3 +1,14 @@
+<blockquote>
+<p><b>This branch (<code>hip57-win/2.15</code>) is a Windows + ROCm 5.7 port for gfx906 (MI50 / Radeon Pro VII).</b>
+It keeps PyTorch 2.15 and the ROCm 5.7 runtime, and mixes in a newer clang only as the compiler.
+Build instructions, the four known gotchas and the measured numbers live in
+<a href="tools/hip57-win/README.md">tools/hip57-win/README.md</a>; the shims it depends on live in
+<a href="https://github.com/LaoBro/hip-compat-layer">LaoBro/hip-compat-layer</a>.
+Real MIOpen is optional there — point <code>MIOPEN_PATH</code> at a MIOpen 2.20 build
+(<a href="https://github.com/LaoBro/MIOpen">LaoBro/MIOpen</a>) and conv gets 3.09× faster.
+Everything below is upstream PyTorch's own README.</p>
+</blockquote>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://github.com/pytorch/pytorch/raw/main/docs/source/_static/img/pytorch-logo-light.png" />
   <source media="(prefers-color-scheme: light)" srcset="https://github.com/pytorch/pytorch/raw/main/docs/source/_static/img/pytorch-logo-dark.png" />

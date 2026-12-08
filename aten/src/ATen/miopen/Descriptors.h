@@ -6,8 +6,32 @@
 #include <ATen/core/Tensor.h>
 #include <ATen/TensorUtils.h>
 #include <c10/macros/Export.h>
+#include <limits>
+#include <vector>
 
 namespace at { namespace native {
+
+// rocm-compat: 本机 MIOpen 2.20（ROCm 5.7.1）没有 64 位描述符的 V2 API
+// （miopenSetTensorDescriptorV2 是 MIOpen 3.4 才加的）。torch 2.15 上游假设
+// MIOpen >= 3.4，在 TensorDescriptor/FilterDescriptor 的 set() 里无条件调 V2，
+// 结果是链接期 undefined symbol。这里退回 v1（32 位）：任何一维 dim/stride
+// 超过 INT32 直接 TORCH_CHECK 报错，绝不静默截断。
+static inline void miopenSetTensorDescriptor32(miopenTensorDescriptor_t desc,
+                                               miopenDataType_t dataType,
+                                               int dim,
+                                               const size_t* size,
+                                               const size_t* stride) {
+  constexpr size_t kMaxInt = static_cast<size_t>(std::numeric_limits<int>::max());
+  std::vector<int> dims32(dim), strides32(dim);
+  for (int d = 0; d < dim; ++d) {
+    TORCH_CHECK(size[d] <= kMaxInt && stride[d] <= kMaxInt,
+                "rocm-compat: MIOpen 2.20 descriptor is 32-bit only, got dim=",
+                size[d], " stride=", stride[d], " on axis ", d);
+    dims32[d] = static_cast<int>(size[d]);
+    strides32[d] = static_cast<int>(stride[d]);
+  }
+  MIOPEN_CHECK(miopenSetTensorDescriptor(desc, dataType, dim, dims32.data(), strides32.data()));
+}
 
 std::string miopenTypeToString(miopenDataType_t dtype);
 
@@ -116,8 +140,8 @@ private:
   void set(miopenDataType_t dataType, int dim, size_t* size, size_t* stride, bool nhwc) {
     std::vector<size_t> strides_copy(stride, stride + dim);
     fixSizeOneDimStride<size_t>(dim, size, strides_copy.data(), nhwc);
-    // Use V2 API which supports 64-bit size/stride for large tensors
-    MIOPEN_CHECK(miopenSetTensorDescriptorV2(mut_desc(), dataType, dim, size, strides_copy.data()));
+    // rocm-compat: 原为 miopenSetTensorDescriptorV2（MIOpen >= 3.4），本机 2.20 改走 v1
+    miopenSetTensorDescriptor32(mut_desc(), dataType, dim, size, strides_copy.data());
   }
 };
 
@@ -138,8 +162,8 @@ private:
   void set(miopenDataType_t dataType, int dim, size_t* size, size_t* stride, bool nhwc) {
     std::vector<size_t> strides_copy(stride, stride + dim);
     fixSizeOneDimStride<size_t>(dim, size, strides_copy.data(), nhwc);
-    // Use V2 API which supports 64-bit size/stride for large tensors
-    MIOPEN_CHECK(miopenSetTensorDescriptorV2(mut_desc(), dataType, dim, size, strides_copy.data()));
+    // rocm-compat: 原为 miopenSetTensorDescriptorV2（MIOpen >= 3.4），本机 2.20 改走 v1
+    miopenSetTensorDescriptor32(mut_desc(), dataType, dim, size, strides_copy.data());
   }
 };
 
