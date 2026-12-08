@@ -50,6 +50,37 @@ python tools\hip57-win\smoke.py        rem 末行 SMOKE_PASS
 python tools\hip57-win\numcheck.py     rem 末行 NUMCHECK_OK
 ```
 
+## 增量重建
+
+`build_amd.py` 是**就地改写**：`aten/src/ATen/hip/**` 是新生成的，`torch/csrc/**` 是被覆盖的。
+所以改 `.cu` 之后不重跑 hipify，编的还是旧代码，而 ninja 不会报错——它只看时间戳。
+
+| 改了什么 | 要跑的 |
+| --- | --- |
+| `aten/src/ATen/native/cuda/**`、任何 `.cu` / `.cuh` | `python tools\amd_build\build_amd.py` → `build.cmd torch_hip.dll` |
+| `torch/csrc/**` 的 `.cpp` / `.h` | `build_amd.py` → `build.cmd torch_python.dll` |
+| `c10/**`、`torch/headeronly/**`、`ATen/core/**` 的头 | `build_amd.py` → 无参 `build.cmd`（全链，头一改基本全废） |
+| `CMakeLists.txt`、`cmake/**`、`configure.cmd` 本身 | 重跑 `configure.cmd` → `build.cmd` |
+| `tools/hip57-win/*.py`（smoke / numcheck / make-wheel） | 不用重编，直接跑 |
+
+CMake 缓存很黏：只有通过 `cmake/EnvVarForwarding.cmake` 列出的变量才会从环境读，而且**进了
+cache 之后改 env 就不生效**了。`configure.cmd` 每次显式传 `-D`，所以 `MIOPEN_PATH` 开关来回
+切没问题；但换 `HIP_PATH`、`CLANG_BIN`、`DEVICE_LIB` 这类只走环境变量的，要么删
+`%BUILD_DIR%\CMakeCache.txt` 重配，要么 `ccmake` 里直接改。
+
+## 代价（实测，Release）
+
+| 项 | 数字 |
+| --- | --- |
+| 全量墙钟 | **12 小时 05 分**（最早 obj 12-07 13:34 → 最后 DLL 12-08 01:39，含失败重试） |
+| 编译单元 | 2,624 个 obj |
+| 构建树 | 8.1 GB / 10,316 文件（`build215-miopen`） |
+| 源码树 | 3.9 GB（含 `.git`） |
+| 产物 | `torch_hip.dll` 495.4 MB、`torch_cpu.dll` 250.5 MB、`torch_python.dll` 31.0 MB、`c10_hip.dll` 1.9 MB、`c10.dll` 1.2 MB、`torch_cpu.lib` 26.2 MB |
+
+预留 20 GB 空闲磁盘，按"过夜任务"安排；上游 README 写的 30–60 分钟对这套混搭不成立。
+增量重建只重编受影响的 TU，量级是分钟到十几分钟；我没逐次计时，别当承诺。
+
 ## 环境变量（都可选）
 
 | 变量 | 默认 | 用途 |
@@ -88,6 +119,33 @@ python -m torch_hip57_runtime --check
 
 打印硬需求命中的具体文件、版本、PATH 命中项与实际加载路径；`import torch` 报
 `WinError 126 ... c10_hip.dll` 时先跑它。`TORCH_HIP57_NO_HOOK=1` 可关掉提示。
+
+### 装完怎么验收
+
+四条，从"装上了"到"算得对"：
+
+```bat
+rem 1) 运行时找得到（找不到就是路径/PATH 问题，不用往下看）
+python -m torch_hip57_runtime --check
+
+rem 2) 设备真的在
+python -c "import torch;print(torch.__version__, torch.cuda.is_available(), torch.cuda.device_count(), torch.cuda.get_device_name(0))"
+rem    期望：2.15.0+git... True 1 AMD Radeon Pro VII / gfx906
+
+rem 3) 数值对：拿源码树的冒烟脚本测装好的 wheel（TORCH_BIN 指到 site-packages）
+set TORCH_BIN=C:\path\to\venv\Lib\site-packages\torch\lib
+set TORCH_SRC=C:\path\to\pytorch-hip57
+python tools\hip57-win\smoke.py         rem 末行 SMOKE_PASS
+python tools\hip57-win\numcheck.py      rem 末行 NUMCHECK_OK
+
+rem 4) 可选：确认真走了 MIOpen（接着上一节的 MIOPEN_PATH 构建）
+set MIOPEN_ENABLE_LOGGING_CMD=1
+python -c "import torch;x=torch.randn(1,3,224,224,device='cuda');w=torch.randn(64,3,7,7,device='cuda');y=torch.nn.functional.conv2d(x,w);print(y.shape)"
+rem    stderr 里应出现 [LogCmdConvolution]；没有就是还在 ATen 回退
+```
+
+wheel 里**不含** `amdhip64.dll`，所以 `dir <venv>\Lib\site-packages\torch\lib\amdhip64.dll`
+应该是"找不到"——它由探针从驱动 / HIP SDK 里找。真出现在 wheel 里就是打包错了。
 
 
 
@@ -142,9 +200,35 @@ tools\hip57-win\build.cmd torch_hip.dll
 后 MIOpen 自己会打 `[LogCmdConvolution]`。15 个卷积变体里除 `grouped+dilated` 全走 MIOpen；
 depthwise 和 conv3d 是唯二没有收益的形状，别指望。
 
+## configure / 链接失败排查
+
+| 症状 | 真身 | 处理 |
+| --- | --- | --- |
+| `Cannot find source file: .../aten/src/ATen/hip/...`、或 ninja 报 `no rule to make target` | 没跑 hipify | `python tools\amd_build\build_amd.py` |
+| `[error] MIOPEN_PATH=... 下没有 lib\cmake\miopen\miopen-config.cmake` | `MIOPEN_PATH` 指错 | 指向装了 MIOpen 的前缀，或去掉这个变量（脚本 `exit /b 2`，不会带着静默回退继续） |
+| 链接期 `undefined symbol: miopenSetTensorDescriptorV2` | 用了 MIOpen 2.20 但 `Descriptors.h` 没有 v1 回退 | 用本分支（含回退），别用上游 2.15 |
+| `rc.exe not found`、`LNK1104: cannot open file 'msvcprt.lib'` | `vcvarsall` 没加载 | 先 `call ...\vcvarsall.bat x64`，或让脚本通过 `vswhere` 找到 VS |
+| `WinError 126 ... c10_hip.dll`（或 `UnicodeDecodeError: ... 0xd5`） | `caffe2_nvrtc` 没编 / PATH 里缺运行时 | `build.cmd caffe2_nvrtc`；`python -m torch_hip57_runtime --check` 看它找的是哪个 dll |
+| `dynamic module does not define module export function (PyInit__C)` | pyd 没改名 | 把 `torch_python.dll` 复制成 `torch/_C.cp311-win_amd64.pyd` |
+
+## 2.10 与 2.15 的关系（别照抄）
+
+`hip57-win/2.10` 也存在，但它和本分支**没有共同祖先**（`git merge-base` 为空；2.10 上有
+97,075 个本分支没有的提交）。所以：
+
+| | `hip57-win/2.15`（本文） | `hip57-win/2.10` |
+| --- | --- | --- |
+| `torch.__version__` | 2.15.0 | 2.10.x |
+| `tools/hip57-win/` | 9 个脚本 + 本文 | **不存在**，2.10 里没有这套脚本 |
+| `Descriptors.h` | 需要 v1 回退（2.15 无条件调 `miopenSetTensorDescriptorV2`） | 本来就用 v1，`V2` 出现 0 次，不需要回退 |
+| `compiledWithMIOpen()` 认 `USE_MIOPEN` | 已修 | 也已修（两个分支各有同名提交） |
+
+结论：本分支的补丁不能 cherry-pick 到 2.10，反过来也一样；要用 2.10 得把
+`tools/hip57-win/` 整套移植过去再单独验证，别以为换一个分支名就能跑。
+
 ## 已知限制
 
-- 默认无 MIOpen（见上一节）；接上之后 conv 才快，其他算子不受影响。
+- 默认无 MIOpen（见「接真 MIOpen」）；接上之后 conv 才快，其他算子不受影响。
 - 只验证了 gfx906、PyTorch 3.11 wheel；AMP、分布式（`USE_DISTRIBUTED=OFF`）、torch.compile 没进这一轮。
 - 反向只做了抽样（matmul 梯度与 CPU 逐位一致、conv2d `dx` 1.9e-06 / `dw` 0），不是全算子回归。
 - `ROCM_VERSION` 仍是错值（靠兼容层把 `ROCM_VERSION` 改写回 50700 兜底）。
