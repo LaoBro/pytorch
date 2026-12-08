@@ -17,11 +17,13 @@ __global__ static void compute_cuda_kernel(
     index_t* result_ptr,
     int64_t size,
     int64_t result_size) {
-  CUDA_KERNEL_ASSERT_PRINTF(
-      result_size == cumsum_ptr[size - 1],
-      "Invalid input! In `repeat_interleave`, the `output_size` argument (%ld) must be the same as the sum of the elements in the `repeats` tensor (%ld).\n",
-      result_size,
-      cumsum_ptr[size - 1]);
+  // rocm-compat: 原来是 CUDA_KERNEL_ASSERT_PRINTF(cond, "...%ld...", ...)。
+  // clang 19 在 HIP 单源编译里对 printf 的变参要求标量，`__func__`（char 数组）和
+  // Windows 上 long/long long 的错配都会撞成
+  // "cannot compile this non-scalar arg to printf yet"。
+  // ROCm 侧 CMake 默认就不开 C10_USE_ROCM_KERNEL_ASSERT（打印版断言），
+  // 这里直接用不带格式化的断言，行为与 ROCm 默认一致（失败即 abort）。
+  CUDA_KERNEL_ASSERT(result_size == cumsum_ptr[size - 1]);
 
   int64_t idx = ((int64_t) blockIdx.x) * blockDim.x + threadIdx.x;
   int64_t stride = (blockDim.x * gridDim.x) / C10_WARP_SIZE;
